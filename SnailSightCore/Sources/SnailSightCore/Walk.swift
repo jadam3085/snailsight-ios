@@ -166,6 +166,8 @@ public struct WalkSession: Equatable {
     public private(set) var streams: [String] = []
     public private(set) var errors = 0
     public private(set) var memMax = "normal"
+    /// 12.29: the last problem the status line showed (the summary says why a walk captured nothing).
+    public private(set) var lastProblem: String?
     public var coverage = WalkCoverage()
     /// The sent / acked counters of the uplink when the walk started (its counters are per app run).
     public let sentBase: Int
@@ -209,7 +211,9 @@ public struct WalkSession: Equatable {
             else if acked > 0 && i.liveOnline { phase = .streaming }
             else { phase = .locked }
         }
-        return (status(i), phase != old)
+        let st = status(i)
+        if let p = st.problem { lastProblem = p }
+        return (st, phase != old)
     }
 
     public mutating func stopping() { phase = .stopping }
@@ -306,6 +310,22 @@ public struct WalkSummary: Equatable {
     public var inMap: Bool
     public var placed: Bool
     public var queueLeft: Int
+    /// 12.29: the last problem shown during the walk (nil = none).
+    public var problem: String?
+    /// 12.29: the walk's start cause (quick_action, chooser, summary_again, …).
+    public var cause: String
+
+    /// 12.29 (owner 2026-11-30 "Walk done: 0 s, never locked, 0 keyframes"): a walk under this long that sent nothing and
+    /// never locked is a mis-tap (or ended at once by something else); it gets a one-line toast, not the summary card.
+    public static let accidentalS = 3.0
+
+    /// Nothing captured, never locked and stopped within `accidentalS`: no summary card.
+    public var accidental: Bool { durationS < Self.accidentalS && empty && lockS == nil }
+
+    /// Nothing reached the server and nothing is waiting to (keyframes spooled while offline are not "nothing").
+    public var empty: Bool { sent == 0 && accepted == 0 && queueLeft == 0 }
+
+    public var title: String { empty ? "Walk ended: nothing captured" : "Walk done" }
 
     public init(_ w: WalkSession, now: Double, queue: Int) {
         durationS = w.elapsed(now)
@@ -318,6 +338,17 @@ public struct WalkSummary: Equatable {
         inMap = w.coverage.inMap
         placed = w.everPlaced || w.lockedAt != nil
         queueLeft = queue
+        problem = w.lastProblem
+        cause = w.cause
+    }
+
+    /// The toast for an accidental walk (`stopCause` = why it stopped: owner_tap, live_off:<why>, …).
+    public static func accidentalToast(stopCause: String) -> String {
+        if stopCause.hasPrefix("live_off:") {
+            return "Walk stopped at once: Live map went off (\(stopCause.dropFirst(9))). Nothing was sent"
+        }
+        if stopCause.hasPrefix("rescan") { return "Walk ended for the rescan. Nothing was sent" }
+        return "Walk cancelled: nothing was captured"
     }
 
     public static func duration(_ s: Double) -> String {
@@ -328,7 +359,11 @@ public struct WalkSummary: Equatable {
     /// Lines for the summary card.
     public var lines: [String] {
         var out = ["Walked \(Self.duration(durationS))" + (lockS.map { " · locked after \(Int($0.rounded())) s" } ?? " · never locked")]
-        out.append("Keyframes: \(sent) sent · \(accepted) accepted · \(trusted) trusted (\(Int(trustedPct.rounded())) %)")
+        if empty {
+            out.append("Nothing was sent to the server" + (problem.map { ": \($0)" } ?? ""))
+        } else {
+            out.append("Keyframes: \(sent) sent · \(accepted) accepted · \(trusted) trusted (\(Int(trustedPct.rounded())) %)")
+        }
         out.append("\(areas) area\(areas == 1 ? "" : "s") of 4 m covered" + (inMap ? "" : " (not in the house map)"))
         if queueLeft > 0 { out.append("\(queueLeft) keyframes still uploading: keep the app open a moment") }
         return out
@@ -336,6 +371,10 @@ public struct WalkSummary: Equatable {
 
     /// What happens next, plain words.
     public var next: String {
+        if empty {
+            return "The map did not change. " + (problem != nil ? "Fix the problem above, then Walk again."
+                                                                 : "Walk again and keep walking until the bar says Streaming.")
+        }
         if !placed {
             return "This walk was not placed in the house map: the server keeps it as a new area and joins it when a later walk connects it."
         }

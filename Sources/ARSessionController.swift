@@ -568,6 +568,8 @@ final class ARSessionController: NSObject, ARSessionDelegate {
             objectBox.handleTap(pt)
             return
         }
+        // 12.29: with the sheet open, a tap on the camera view only closes it (owner 11-30: hard to get it out of the way)
+        if model.sheetDetent != .collapsed { model.collapseSheet(cause: "ar_tap"); return }
         // 9.9: a tap on a placed cube selects it (✕ on its bar); with one selected, a tap elsewhere just deselects
         if let ray = arView.ray(through: pt), let id = renderer.pickCube(origin: ray.origin, direction: ray.direction) {
             selectCube(model.cubeSel?.id == id ? nil : id)
@@ -715,8 +717,11 @@ final class ARSessionController: NSObject, ARSessionDelegate {
         }
         guard t - lastHUD >= 0.5 else { return }
         lastHUD = t
-        model.fps = fpsMeter.fps
-        model.mapping = Self.name(frame.worldMappingStatus)
+        // 12.29: publish only real changes (every AppModel publish re-renders the whole HUD + sheet; fps is shown as %.0f)
+        let fpsNow = fpsMeter.fps.rounded()
+        if model.fps != fpsNow { model.fps = fpsNow }
+        let mappingNow = Self.name(frame.worldMappingStatus)
+        if model.mapping != mappingNow { model.mapping = mappingNow }
         model.placeCtl.tick()
         model.mapLocalizer.tick()                        // 10.2: the localization pill (elapsed s, fix age)
         model.meshMapper.tick()                          // 10.2: mesh anchors, upload pump, mapping line
@@ -726,7 +731,7 @@ final class ARSessionController: NSObject, ARSessionDelegate {
         model.serverSim.tick()                           // 10.1 S2: shared sim connection + authority
         model.cameraMark.tick()                          // 12.2 Mark camera: ring faces you, lock quality
         model.cameraCheck.tick()                         // 12.2 Camera check: pose batches + who sees me
-        model.meshAnchors = meshOverlay.count
+        if model.meshAnchors != meshOverlay.count { model.meshAnchors = meshOverlay.count }
         evaluateCapturePolicy()
         memoryTick(t)                                    // 12.20 memory governor (1 Hz)
         CameraTuner.shared.apply(reason: "tick")         // re-asserts the shutter cap after any session re-run

@@ -241,8 +241,16 @@ final class SimServerTests: XCTestCase {
     /// Every kind in the app's bundled catalog must draw as its model on the server path, and every file it names must
     /// be in Resources/SimModels (the IPA bundles that folder). A box for a bundled kind fails here.
     func testEveryBundledKindResolvesToItsModelNotABox() throws {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        // the app's bundle lives beside the package (repo root/Resources): Docker / Linux runs must mount the repo ROOT
+        // (`-v <repo>:/src -w /src/SnailSightCore`), or point SNAILSIGHT_RESOURCES at a copy of Resources/
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/SimModels")
+        if let r = ProcessInfo.processInfo.environment["SNAILSIGHT_RESOURCES"] {
+            dir = URL(fileURLWithPath: r).appendingPathComponent("SimModels")
+        }
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("catalog.json").path) else {
+            throw XCTSkip("Resources/SimModels/catalog.json not found at \(dir.path): mount the repo root, not just SnailSightCore")
+        }
         let cat = try SimCatalog.decode(Data(contentsOf: dir.appendingPathComponent("catalog.json")))
         XCTAssertGreaterThanOrEqual(cat.items.count, 1)           // 12.9: the minimal fallback bundle
         let animals = Set(cat.items.filter(\.isAnimal).map(\.key)), objects = Set(cat.items.filter { !$0.isAnimal }.map(\.key))

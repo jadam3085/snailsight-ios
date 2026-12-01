@@ -121,8 +121,9 @@ private struct WalkSummaryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: "figure.walk").font(.headline)
-                Text("Walk done").font(.headline)
+                Image(systemName: summary.empty ? "exclamationmark.triangle" : "figure.walk").font(.headline)
+                    .foregroundStyle(summary.empty ? Color.orange : Color.primary)
+                Text(summary.title).font(.headline)
                 Spacer()
             }
             ForEach(Array(summary.lines.enumerated()), id: \.offset) { _, l in

@@ -96,7 +96,10 @@ final class WalkController: ObservableObject {
         if model.liveOn { model.setLive(false, cause: "walk_stop") }
         let snap = model.liveStreamer.current
         let sum = WalkSummary(s, now: now, queue: snap.queue)
-        summary = sum
+        // 12.29 (owner 11-30 log: Walk on, Stop 0.93 s later, "Walk done: 0 s · never locked · 0 keyframes"): a mis-tap gets
+        // a one-line toast, not the summary card; a walk that ran but sent nothing gets a card that says why
+        let accidental = sum.accidental && !cause.hasPrefix("rescan")
+        summary = accidental ? nil : sum
         hint = nil
         let m = guidance.means
         var ev: [String: LogValue] = [
@@ -110,6 +113,8 @@ final class WalkController: ObservableObject {
             "hints_shown": .string(guidance.shownText), "hints_on": .bool(hintsOn),
             "conf_missing": .int(confMissing), "mem_level_max": .string(s.memMax), "errors": .int(s.errors),
             "recorded": .bool(wasRecording), "queue": .int(snap.queue), "kf_measured": .int(guidance.samples),
+            "accidental": .bool(accidental), "empty": .bool(sum.empty), "problem": .string(sum.problem ?? ""),
+            "start_cause": .string(s.cause),
         ]
         if let m {
             ev["q_conf_low"] = .double((m.conf * 1000).rounded() / 1000)
@@ -118,6 +123,12 @@ final class WalkController: ObservableObject {
             ev["q_nodepth"] = .double((m.nodepth * 1000).rounded() / 1000)
         }
         model.log.event("walk_stop", ev)
+        if accidental {
+            session = nil
+            line = nil
+            stopAt = nil
+            model.flash(WalkSummary.accidentalToast(stopCause: cause), seconds: 3)
+        }
         model.syncLogs()                                     // the scorer reads this session's log on the server
         model.rescan.walkStopped(cause: cause)               // 12.27: a walk that ends during a Rescan is its Finish
     }

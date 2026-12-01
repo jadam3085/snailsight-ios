@@ -222,6 +222,18 @@ final class AppModel: ObservableObject {
         }
     }
     var lastSettingsCategory: SheetCategory?
+    /// 12.29 a finger is dragging the sheet / when the last drag ended (CACurrentMediaTime): the quick actions ignore a
+    /// tap that was really the end of a drag (owner 11-30 log: a Walk + a Record toggled while fighting the sheet).
+    /// Plain vars, not @Published: nothing redraws on them.
+    var sheetDragging = false
+    var sheetDragEndedAt: Double = -1e9
+    var sheetTapGuarded: Bool { sheetDragging || CACurrentMediaTime() - sheetDragEndedAt < 0.35 }
+    /// 12.29 close the sheet (AR tap, pull past the list's top, a command that needs the camera view).
+    func collapseSheet(cause: String) {
+        guard sheetDetent != .collapsed else { return }
+        sheetDetent = .collapsed
+        log.event("sheet_close", ["cause": .string(cause)])
+    }
     /// 12.19 the Settings quick action / "All tools and settings": open the sheet on a settings category.
     func openSettings(from: String, category: SheetCategory? = nil) {
         sheetCategory = category ?? SheetCategory.settingsTarget(current: sheetCategory, last: lastSettingsCategory)

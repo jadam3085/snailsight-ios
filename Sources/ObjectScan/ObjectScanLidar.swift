@@ -242,6 +242,9 @@ struct ObjectScanOverlay: View {
                 } header: { Text("How") } footer: {
                     if !PhotoScanController.isSupported { Text("Object Capture is not supported on this device.") }
                 }
+                Section {                                      // 12.29 (owner about to scan the robot base)
+                    Text(ObjectScanTips.text).font(.footnote).foregroundStyle(.secondary)
+                } header: { Text("Tips") }
             }
             .navigationTitle("Object scan (high-res)")
             .navigationBarTitleDisplayMode(.inline)

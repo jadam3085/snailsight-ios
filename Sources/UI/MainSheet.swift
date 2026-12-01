@@ -1,39 +1,65 @@
 // SnailSight 12.0 (owner-approved concept C, 2026-10-18): ONE pull-up sheet over a clean AR view.
-//  - collapsed: search + the four quick actions (Spawn · Live map · Record · Settings; 12.19: Room scan moved to
+//  - collapsed: search + the four quick actions (Walk · Record · Spawn · Settings; 12.19: Room scan moved to
 //    Mapping ▸ Clean walls, it is an optional RoomPlan step, not an everyday mode)
 //  - half / full: a sticky chip row (12.19, owner 2026-10-30) picks ONE category: Near (bodies, robot / drones, cameras,
 //    agents, nearest first + Places) · View · Mapping · Sim · Device. Every tool of the 9.8–11.3 More menu lives in exactly
-//    one category (SnailSightCore.SheetCategory / SheetSection, partition tested); typing in search shows Near.
-// Drag the grabber / header between the detents (SnailSightCore.SheetDetent); typing in search opens it to half.
+//    one category (SnailSightCore.SheetCategory / SheetSection, partition tested); typing in search shows Near + Tools.
+// 12.29 drag (owner 2026-11-30: "a ton of jitter … difficult to bring it back down out of the way"; SnailSightCore
+// SheetDrag has the diagnosis): the drag is measured in GLOBAL space (12.0–12.28 measured it in the header's own space
+// while the header moved with it = a feedback loop), it only moves the sheet (an offset over a fixed full-height layout:
+// no list relayout per frame), the release projects with the finger's velocity (a small flick down = one detent down,
+// a hard one closes), the grabber tap toggles, a tap on the camera view or a pull past the list's top closes it, and the
+// quick actions ignore the tap that ends a drag. Each drag logs `sheet_drag` (samples, against = jitter, max gap).
 import SwiftUI
 import SnailSightCore
+import os
+
+/// Per-drag counters that must not redraw anything (a class held in @State).
+private final class SheetDragProbe {
+    var meter = SheetDragMeter()
+    var publishes = 0
+    var from: SheetDetent = .collapsed
+    var signpost: OSSignpostIntervalState?
+    static let signposter = OSSignposter(subsystem: "app.snailsight", category: "sheet")
+}
 
 struct MainSheet: View {
     @EnvironmentObject var model: AppModel
     @State private var drag: CGFloat = 0
+    @State private var dragging = false
+    @State private var dragBase: Double = 0
+    @State private var probe = SheetDragProbe()
     @FocusState private var searching: Bool
+
+    /// Extra layout height above the full detent so the rubber band never shows a gap under the sheet.
+    private static let overshoot = 60.0
+    static let settle = Animation.spring(response: 0.32, dampingFraction: 0.86)
 
     var body: some View {
         GeometryReader { geo in
             let h = Double(geo.size.height)
+            let layoutH = SheetDetent.full.height(container: h) + Self.overshoot
             let base = model.sheetDetent.height(container: h)
-            let shown = max(SheetDetent.collapsed.height(container: h) - 40,
-                            min(SheetDetent.full.height(container: h), base - Double(drag)))
+            let shown = dragging ? min(layoutH, SheetDrag.height(base: dragBase, translation: Double(drag), container: h)) : base
             VStack(spacing: 0) {
                 header(container: h, base: base)
-                if model.sheetDetent != .collapsed || drag < -20 {
-                    SheetContent(searching: $searching)
+                if model.sheetDetent != .collapsed || dragging {
+                    // the list is laid out once at the full height; its bottom margin keeps the last rows reachable at half
+                    SheetContent(searching: $searching, bottomMargin: CGFloat(layoutH - base), frozen: dragging,
+                                 onPullClose: { model.collapseSheet(cause: "pull_down") })
                         .transition(.opacity)
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: geo.size.width, height: CGFloat(shown), alignment: .top)
+            .frame(width: geo.size.width, height: CGFloat(layoutH), alignment: .top)
             .background(.regularMaterial, in: UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
             .overlay(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22).stroke(.white.opacity(0.08)))
+            .offset(y: CGFloat(layoutH - shown))                       // the drag moves the sheet; nothing re-lays out
             .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
-            .animation(.snappy(duration: 0.25), value: model.sheetDetent)
+            .animation(Self.settle, value: model.sheetDetent)
         }
         .ignoresSafeArea(edges: .bottom)
+        .onReceive(model.objectWillChange) { _ in if dragging { probe.publishes += 1 } }
         .onChange(of: searching) { _, s in if s && model.sheetDetent == .collapsed { model.sheetDetent = .half } }
         .onChange(of: model.sheetDetent) { _, d in
             if d == .collapsed { searching = false }
@@ -43,14 +69,17 @@ struct MainSheet: View {
 
     private func header(container h: Double, base: Double) -> some View {
         VStack(spacing: 10) {
-            Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 40, height: 5).padding(.top, 7)
+            Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 40, height: 5)
+                .frame(width: 120, height: 19, alignment: .bottom)               // 12.29: a real tap target
+                .contentShape(Rectangle())
+                .onTapGesture { grabberTap() }
                 .accessibilityLabel("Sheet")
-                .accessibilityHint("Swipe up for more, down to close")
+                .accessibilityHint("Tap to open or close, swipe up for more, down to close")
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { cycle() }
+                .accessibilityAction { grabberTap() }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Find a room, animal, camera…", text: $model.sheetQuery)
+                TextField("Find a room, animal, camera, tool…", text: $model.sheetQuery)
                     .focused($searching)
                     .submitLabel(.search)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -66,25 +95,64 @@ struct MainSheet: View {
             .frame(height: 44)
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             QuickActionsRow(walker: model.walker)
-            if model.sheetDetent != .collapsed || drag < -20 { CategoryChips() }
+            if model.sheetDetent != .collapsed || dragging { CategoryChips() }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 8)
-                .onChanged { v in drag = v.translation.height }
-                .onEnded { v in
-                    let end = base - Double(v.translation.height)
-                    let vel = Double(v.predictedEndTranslation.height - v.translation.height) * 4
-                    model.sheetDetent = SheetDetent.settle(height: end, velocity: vel, container: h)
-                    drag = 0
+            // 12.29: GLOBAL space. The header moves with the drag, so its local space fed each frame's offset back into
+            // the next sample (12.0–12.28 jitter, SheetDrag).
+            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .onChanged { v in
+                    if !dragging { begin(base: base) }
+                    var t = Transaction()
+                    t.disablesAnimations = true                         // the sheet follows the finger, no retargeting
+                    withTransaction(t) { drag = v.translation.height }
+                    probe.meter.sample(t: v.time.timeIntervalSinceReferenceDate, fingerY: Double(v.location.y),
+                                       height: SheetDrag.height(base: dragBase, translation: Double(v.translation.height), container: h))
                 }
+                .onEnded { v in end(v, container: h) }
         )
     }
 
-    private func cycle() {
-        model.sheetDetent = SheetDetent(rawValue: (model.sheetDetent.rawValue + 1) % SheetDetent.allCases.count) ?? .collapsed
+    private func begin(base: Double) {
+        dragBase = base
+        probe.meter = SheetDragMeter()
+        probe.publishes = 0
+        probe.from = model.sheetDetent
+        probe.signpost = SheetDragProbe.signposter.beginInterval("sheet_drag")
+        model.sheetDragging = true
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { dragging = true }
+    }
+
+    private func end(_ v: DragGesture.Value, container h: Double) {
+        let dy = Double(v.translation.height)
+        let at = SheetDrag.height(base: dragBase, translation: dy, container: h)
+        let vel = Double(v.velocity.height)                           // pt/s, > 0 = down (iOS 17 DragGesture velocity)
+        let to = SheetDrag.release(from: probe.from, height: at, translation: dy, velocity: vel, container: h)
+        withAnimation(Self.settle) {
+            model.sheetDetent = to
+            dragging = false
+            drag = 0
+        }
+        model.sheetDragging = false
+        model.sheetDragEndedAt = CACurrentMediaTime()
+        if let s = probe.signpost { SheetDragProbe.signposter.endInterval("sheet_drag", s); probe.signpost = nil }
+        let m = probe.meter
+        model.log.event("sheet_drag", ["from": .int(probe.from.rawValue), "to": .int(to.rawValue),
+                                       "dy": .double(dy.rounded()), "v": .double(vel.rounded()),
+                                       "ms": .double(m.durationMs.rounded()), "samples": .int(m.samples),
+                                       "against": .int(m.against), "max_gap_ms": .double(m.maxGapMs.rounded()),
+                                       "publishes": .int(probe.publishes)])
+    }
+
+    private func grabberTap() {
+        let to = SheetDrag.grabberTap(model.sheetDetent)
+        model.log.event("sheet_grabber", ["from": .int(model.sheetDetent.rawValue), "to": .int(to.rawValue)])
+        withAnimation(Self.settle) { model.sheetDetent = to }
     }
 }
 
@@ -122,33 +190,52 @@ private struct QuickActionsRow: View {
     var body: some View {
         HStack(spacing: 8) {
             ForEach(QuickAction.allCases, id: \.self) { a in
-                Button { run(a) } label: {
-                    VStack(spacing: 4) {
-                        ZStack {
-                            if a == .record {
-                                Circle().stroke(Color.primary.opacity(0.85), lineWidth: 2).frame(width: 26, height: 26)
-                                if model.recording { RoundedRectangle(cornerRadius: 3).fill(Color.red).frame(width: 12, height: 12) }
-                                else { Circle().fill(Color.red).frame(width: 19, height: 19) }
-                            } else {
-                                Image(systemName: a.symbol).font(.system(size: 20, weight: .semibold))
-                            }
+                if a == .record {
+                    // 12.29: one tap = Record as before; long-press = Record room · Object scan · Rescan · Clean walls
+                    Menu {
+                        RecordMenuItems()
+                    } label: {
+                        tile(a).overlay(alignment: .topTrailing) {
+                            Image(systemName: "chevron.up").font(.system(size: 8, weight: .heavy)).foregroundStyle(.secondary)
+                                .padding(5)
                         }
-                        .frame(height: 26)
-                        Text(on(a) && (a == .record || a == .walk) ? (a == .walk ? "Stop walk" : "Stop") : a.title)
-                            .font(.caption2.weight(.semibold)).lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 56)
-                    .foregroundStyle(on(a) ? Color.accentColor : (a == .walk ? Color.green : Color.primary))
-                    .background(on(a) ? Color.accentColor.opacity(0.16) : (a == .walk ? Color.green.opacity(0.16) : Color.primary.opacity(0.06)),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } primaryAction: { run(a) }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(a.accessibility(on: on(a)))
+                    .accessibilityHint("Long-press for Object scan, Rescan an area and Clean walls")
+                } else {
+                    Button { run(a) } label: { tile(a) }
+                        .buttonStyle(.plain)
+                        .disabled(disabled(a))
+                        .opacity(disabled(a) ? 0.4 : 1)
+                        .accessibilityLabel(a.accessibility(on: on(a)))
                 }
-                .buttonStyle(.plain)
-                .disabled(disabled(a))
-                .opacity(disabled(a) ? 0.4 : 1)
-                .accessibilityLabel(a.accessibility(on: on(a)))
             }
         }
+    }
+
+    private func tile(_ a: QuickAction) -> some View {
+        VStack(spacing: 4) {
+            ZStack {
+                if a == .record {
+                    Circle().stroke(Color.primary.opacity(0.85), lineWidth: 2).frame(width: 26, height: 26)
+                    if model.recording { RoundedRectangle(cornerRadius: 3).fill(Color.red).frame(width: 12, height: 12) }
+                    else { Circle().fill(Color.red).frame(width: 19, height: 19) }
+                } else {
+                    Image(systemName: a.symbol).font(.system(size: 20, weight: .semibold))
+                }
+            }
+            .frame(height: 26)
+            Text(on(a) && (a == .record || a == .walk) ? (a == .walk ? "Stop walk" : "Stop") : a.title)
+                .font(.caption2.weight(.semibold)).lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .foregroundStyle(on(a) ? Color.accentColor : (a == .walk ? Color.green : Color.primary))
+        .background(on(a) ? Color.accentColor.opacity(0.16) : (a == .walk ? Color.green.opacity(0.16) : Color.primary.opacity(0.06)),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func on(_ a: QuickAction) -> Bool {
@@ -168,6 +255,10 @@ private struct QuickActionsRow: View {
     }
 
     private func run(_ a: QuickAction) {
+        if model.sheetTapGuarded {                       // 12.29: the finger was dragging the sheet, not tapping
+            model.log.event("quick_action_ignored", ["action": .string(a.rawValue), "why": .string("sheet_drag")])
+            return
+        }
         model.log.event("quick_action", ["action": .string(a.rawValue), "on": .bool(!on(a))])
         switch a {
         case .spawn:
@@ -238,15 +329,50 @@ private struct CategoryChips: View {
     }
 }
 
+/// 12.29 the Record quick action's long-press menu (SheetCommand.recordMenu).
+private struct RecordMenuItems: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ForEach(SheetCommand.recordMenu) { c in
+            Button { model.run(c, from: "record_menu") } label: {
+                Label(c == .recordRoom && model.recording ? "Stop recording" : c.title, systemImage: c.symbol)
+            }
+            .disabled(model.commandDisabled(c))
+        }
+    }
+}
+
 private struct SheetContent: View {
     @EnvironmentObject var model: AppModel
     var searching: FocusState<Bool>.Binding
+    /// 12.29: the list is laid out at the full height; this margin keeps its last rows above the screen's bottom.
+    var bottomMargin: CGFloat
+    /// 12.29: no 1 s refresh while a finger drags the sheet.
+    var frozen: Bool
+    var onPullClose: () -> Void
+    @State private var pullArmed = true
 
     var body: some View {
         let category: SheetCategory = model.sheetQuery.isEmpty ? model.sheetCategory : .near
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
+        let commands = SheetCommand.matching(model.sheetQuery)
+        TimelineView(.animation(minimumInterval: 1, paused: frozen)) { _ in
             ScrollViewReader { proxy in
                 List {
+                    if !commands.isEmpty {                       // 12.29: "object", "scan", "rescan", "log" … find tools
+                        Section("Tools") {
+                            ForEach(commands) { c in
+                                Button { searching.wrappedValue = false; model.run(c, from: "search") } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Label(c == .recordRoom && model.recording ? "Stop recording" : c.title, systemImage: c.symbol)
+                                        Text(c.subtitle).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    .frame(minHeight: 44, alignment: .leading)
+                                }
+                                .disabled(model.commandDisabled(c))
+                            }
+                        }
+                    }
                     ForEach(category.sections, id: \.self) { sec in section(sec) }
                     if category == .near && model.sheetQuery.isEmpty {
                         Section {
@@ -259,7 +385,13 @@ private struct SheetContent: View {
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
+                .contentMargins(.bottom, bottomMargin, for: .scrollContent)
                 .scrollDismissesKeyboard(.immediately)
+                // 12.29: pulling down past the top of the list closes the sheet (the list keeps its own scrolling)
+                .onScrollGeometryChange(for: Double.self) { g in Double(g.contentOffset.y + g.contentInsets.top) } action: { _, y in
+                    if y < -56, pullArmed { pullArmed = false; onPullClose() }
+                    if y >= -2 { pullArmed = true }
+                }
                 .onAppear { model.planData.ensureCameras() }
                 .onChange(of: category) { _, c in
                     if let first = c.sections.first { proxy.scrollTo(first, anchor: .top) }   // a new chip starts at its top
@@ -634,6 +766,35 @@ extension AppModel {
     }
 
     func showOnMap(_ r: RoomChip) { openMap(focus: r.center) }
+
+    /// 12.29 a tool from the sheet's search or the Record long-press menu (SheetCommand).
+    func run(_ c: SheetCommand, from: String) {
+        log.event("sheet_command", ["command": .string(c.rawValue), "from": .string(from)])
+        sheetQuery = ""
+        switch c {
+        case .recordRoom: collapseSheet(cause: "command"); toggleRecording()
+        case .objectScan: collapseSheet(cause: "command"); objectScan.showChooser = true
+        case .rescanArea: collapseSheet(cause: "command"); rescan.open(cause: from)
+        case .cleanWalls: collapseSheet(cause: "command"); roomScanner.toggle()
+        case .walk:
+            collapseSheet(cause: "command")
+            if walker.active { walker.stop(cause: from) } else { walker.start(cause: from) }
+        case .scans: openScans()
+        case .map: openMap()
+        case .layers: showLayers = true
+        case .sendLog: sendLog()
+        case .appSettings: showSettings = true
+        }
+    }
+
+    func commandDisabled(_ c: SheetCommand) -> Bool {
+        switch c {
+        case .objectScan, .rescanArea, .scans: return recording
+        case .cleanWalls: return !RoomScanner.supported || recording
+        case .sendLog: return sendingLog
+        case .recordRoom, .walk, .map, .layers, .appSettings: return false
+        }
+    }
 
     /// Tap on a row: select the body (the command ring opens on it), or show the item on the Map.
     func focus(_ it: NearItem) {
