@@ -148,7 +148,9 @@ final class PlaceController {
         guard !loading else { return }
         let locked = model.mapLocalizer.isLocked
         var evidence: String?
-        if assist.wantsEvidence(now: now, serverLocked: locked), model.controller.sim.entityCount == 0 {
+        // 12.29: never start a saved map under a capture (it would hold tracking in relocalizing = 0 frames)
+        let capturing = model.recording || model.objectScan.lidarActive || model.objectScan.photo != nil
+        if !capturing, assist.wantsEvidence(now: now, serverLocked: locked), model.controller.sim.entityCount == 0 {
             evidence = PlaceEvidence.candidate(places: store.all, alignments: MapFrameCache.all(),
                                                fix: LastFixStore.get(), now: now)
         }

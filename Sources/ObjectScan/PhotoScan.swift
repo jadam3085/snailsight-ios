@@ -73,7 +73,9 @@ final class PhotoScanController: ObservableObject {
             for await n in s.numberOfShotsTakenUpdates { self?.shots = n }
         })
         tasks.append(Task { [weak self] in
-            for await fb in s.feedbackUpdates { self?.feedback = fb.map { Self.friendly(String(describing: $0)) }.sorted() }
+            for await fb in s.feedbackUpdates {        // 12.29: low light etc. with the fix (PhotoScanHint)
+                self?.feedback = fb.map { let raw = String(describing: $0); return PhotoScanHint.text(feedback: raw) ?? Self.friendly(raw) }.sorted()
+            }
         })
         tasks.append(Task { [weak self] in
             for await done in s.userCompletedScanPassUpdates where done {
@@ -95,7 +97,7 @@ final class PhotoScanController: ObservableObject {
             Task { await reconstruct() }
         case .failed(let e):
             captureState = "failed"
-            fail("Object Capture failed: \(e.localizedDescription)")
+            fail(PhotoScanHint.failure(e.localizedDescription))
         default:
             captureState = "initializing"
         }

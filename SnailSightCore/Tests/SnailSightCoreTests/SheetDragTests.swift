@@ -157,7 +157,7 @@ final class SheetDragTests: XCTestCase {
         let sum = WalkSummary(s, now: 1000.93, queue: 0)
         XCTAssertTrue(sum.accidental)
         XCTAssertTrue(sum.empty)
-        XCTAssertEqual(sum.problem, "Tracking is starting: hold the phone steady")
+        XCTAssertEqual(sum.problem, WalkSession.relocalizingProblem)
         XCTAssertEqual(WalkSummary.accidentalToast(stopCause: "owner_tap"), "Walk cancelled: nothing was captured")
         XCTAssertTrue(WalkSummary.accidentalToast(stopCause: "live_off:thermal").contains("Live map went off (thermal)"))
     }

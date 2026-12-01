@@ -575,6 +575,32 @@ private struct RecPill: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        if let g = model.recGateStatus { notRecording(g) } else { rec }
+    }
+
+    /// 12.29 never REC while every frame is dropped (owner 11-30: "REC 0:00 · 0 fr" for 54 s): what is wrong + the fix.
+    private func notRecording(_ g: RecordGateStatus) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(g.title).font(.subheadline.weight(.bold)).monospacedDigit()
+                Text(g.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if g.reason.startFresh {
+                Button { model.startFresh(cause: "rec_pill") } label: {
+                    Text("Start fresh").font(.footnote.weight(.bold)).padding(.horizontal, 10).frame(height: 30)
+                        .background(Color.orange.opacity(0.9), in: Capsule()).foregroundStyle(.black)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Restarts tracking here; the recording so far is kept only if it has frames")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rec: some View {
         let s = model.recStats
         let mb = Double(s.bytes) / 1_048_576
         let mins = Int(s.elapsed) / 60, secs = Int(s.elapsed) % 60

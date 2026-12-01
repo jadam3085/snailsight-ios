@@ -453,6 +453,11 @@ final class AppModel: ObservableObject {
         liveOn = on
     }
     @Published var recStats = RecordStats()
+    /// 12.29 the recorder's tracking gate (per AR frame, plain var) and what the HUD shows instead of REC while frames drop.
+    var recGate = RecordTrackingGate()
+    @Published var recGateStatus: RecordGateStatus?
+    /// 12.29 Start fresh during a Quick LiDAR recording: the object scan restarts (box again) with this name / tag.
+    var pendingObjectRestart: (name: String, robot: Bool)?
     @Published var recWarning: String?                 // adaptive-recording notice (hot / low memory), 9.1.61
     @Published var recNote: String?                    // 9.6 neutral notice (mesh memory cap reached)
     @Published var recRateHz: Double = AdaptiveCapture.baseRateHz   // 9.6 HUD "REC n fps" (capture rate, not AR fps)
@@ -987,6 +992,18 @@ final class AppModel: ObservableObject {
             self.recording = false
             self.recorder.keyframeProfileScale = 1
             if isObjectScan { self.lidarObjectRecordingStopped() }
+            self.recGateStatus = nil
+            let g = self.recGate
+            self.log.event("record_gate", ["kept": .int(g.kept), "dropped": .int(g.dropped),
+                                           "longest_drop_s": .double((g.longestDropS * 10).rounded() / 10),
+                                           "longest_reason": .string(g.longestReason?.rawValue ?? "")])
+            if let p = self.pendingObjectRestart {           // 12.29 Start fresh: back to box placement, same name
+                self.pendingObjectRestart = nil
+                self.objectScan.name = p.name
+                self.objectScan.robotTag = p.robot
+                self.beginLidarObjectScan()
+                self.flash("Started fresh: sweep the object, Place box, then Start object scan", seconds: 4)
+            }
             self.recWarning = nil
             self.controller.setDepthCapture(false)
             self.controller.sim.recordingChanged(false)
@@ -998,6 +1015,7 @@ final class AppModel: ObservableObject {
                 self.log.event("record_empty", ["id": .string(s.clientSessionID), "object": .bool(isObjectScan),
                                                 "tracking": .string(self.tracking.code), "reason": .string(reason)])
                 try? FileManager.default.removeItem(at: s.directory)
+                if reason == "start_fresh" { return }        // Start fresh says what happens next
                 self.flash("Nothing was recorded: tracking was limited the whole time. Wait until TRACKING LIMITED clears "
                            + "(move slowly over things with detail), then record again", seconds: 6)
                 return
@@ -1030,8 +1048,33 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 12.29 one tap when tracking is stuck relocalizing (ARKit returning to an old world / a saved place's map): a clean
+    /// tracking session. A recording in progress is stopped first (0 frames = discarded); a Quick LiDAR scan goes back
+    /// to box placement with the same name.
+    func startFresh(cause: String) {
+        log.event("start_fresh", ["cause": .string(cause), "recording": .bool(recording),
+                                  "tracking": .string(tracking.code), "place_trying": .bool(place.relocalizing)])
+        if recording {
+            if ObjectNaming.mode(of: CaptureRecorder.activeCaptureID ?? "") == .lidar {
+                pendingObjectRestart = (objectScan.name, objectScan.robotTag)
+            }
+            stopRecording(reason: "start_fresh")
+        }
+        controller.resetSession()
+        if objectScan.lidarActive { controller.objectBox.clear() }
+    }
+
+    /// 12.29 tracking needs a fresh session before a capture starts: ARKit is relocalizing (after a pause) or a saved
+    /// place's map is still being tried. A capture never needs the old frame (object scans are object-centric; a room
+    /// recording is placed by the server).
+    var trackingNeedsFresh: Bool { tracking.code == "limited:relocalizing" || place.relocalizing }
+
     /// `object` = a 9.3 LiDAR object scan (objl-… id, object profile keyframes, object_box in capture.json → /v1/objects).
     func startRecording(object: ObjectRecordingSpec? = nil) {
+        if object == nil, trackingNeedsFresh {               // 12.29: a room recording would keep 0 frames
+            log.event("record_fresh_session", ["tracking": .string(tracking.code), "place_trying": .bool(place.relocalizing)])
+            controller.resetSession()
+        }
         let id = object?.id ?? CaptureNaming.clientSessionID(start: Date())
         controller.sim.recordingChanged(true)               // sim pauses first: the capture owns the thermal budget
         controller.setDepthCapture(true)
@@ -1043,6 +1086,8 @@ final class AppModel: ObservableObject {
         do {
             _ = try recorder.start(clientSessionID: id, meta: meta)
             recStats = RecordStats()
+            recGate = RecordTrackingGate()
+            recGateStatus = nil
             recording = true
             recWarning = nil
             recNote = nil

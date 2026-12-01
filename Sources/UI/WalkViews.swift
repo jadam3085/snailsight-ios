@@ -81,6 +81,14 @@ private struct WalkBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Walk: \(line.title). \(line.problem ?? line.detail ?? "")")
                 .accessibilityHint("Shows the live map details")
+                if model.tracking.code == "limited:relocalizing" {     // 12.29: stuck after a pause → one-tap fix
+                    Button { model.startFresh(cause: "walk_bar") } label: {
+                        Text("Start fresh").font(.caption.weight(.bold)).padding(.horizontal, 8).frame(height: 30)
+                            .background(Color.orange.opacity(0.9), in: Capsule()).foregroundStyle(.black)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Restarts tracking here; an unknown spot becomes a new area")
+                }
                 if !rescanning {                                  // 12.27 Scan view toggle (forced on in a Rescan)
                     Button { cloud.on.toggle() } label: {
                         Image(systemName: cloud.on ? "circle.grid.3x3.fill" : "circle.grid.3x3")

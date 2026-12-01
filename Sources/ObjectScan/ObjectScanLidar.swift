@@ -358,6 +358,12 @@ extension AppModel {
         guard !recording else { flash("Stop the recording first"); return }
         if simOn { simOn = false }
         guard objectScan.hasName else { flash("Name the object first"); return }
+        // 12.29 (owner 11-30: Quick LiDAR kept 0 frames while ARKit relocalized after a pause): an object scan never needs
+        // the house map or a saved place, so a stuck / pending relocalization is replaced by a fresh session first
+        if trackingNeedsFresh {
+            log.event("object_scan_fresh_session", ["tracking": .string(tracking.code), "place_trying": .bool(place.relocalizing)])
+            controller.resetSession()
+        }
         controller.objectBox.clear()
         objectScan.lidarActive = true
         hudCollapsed = true

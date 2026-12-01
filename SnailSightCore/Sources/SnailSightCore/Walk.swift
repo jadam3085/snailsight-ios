@@ -230,7 +230,9 @@ public struct WalkSession: Equatable {
         case "normal": break
         case "excessiveMotion": return "Moving too fast: slow down"
         case "insufficientFeatures": return "Too dark or too plain to track: point at something with detail"
-        case "initializing", "relocalizing": return "Tracking is starting: hold the phone steady"
+        case "initializing": return "Tracking is starting: hold the phone steady"
+        // 12.29: relocalizing = ARKit returning to its old world after a pause; it may never finish here
+        case "relocalizing": return Self.relocalizingProblem
         default: return "Tracking lost: hold the phone steady"
         }
         if i.arRunning, i.queue > 30 { return "Upload behind: \(i.queue) keyframes waiting" }
@@ -244,6 +246,9 @@ public struct WalkSession: Equatable {
         if i.memLevel == "critical" { return "Memory is tight: far map detail is hidden" }
         return nil
     }
+
+    /// 12.29 the walk bar's words while ARKit relocalizes (the bar shows a Start fresh button with it).
+    public static let relocalizingProblem = "Tracking is stuck returning to where it was before the pause: tap Start fresh (an unknown spot becomes a new area)"
 
     /// The gate's `why` (locgate reasons, comma list) in plain words (first known reason).
     public static func gateWords(_ why: String?) -> String? {

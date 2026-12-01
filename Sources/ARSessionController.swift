@@ -725,6 +725,7 @@ final class ARSessionController: NSObject, ARSessionDelegate {
         let t = frame.timestamp
         fpsMeter.tick(t)
         if model.recorder.isRecording {
+            model.recGate.frame(trackingCode: Self.status(frame.camera.trackingState).code, now: t)   // 12.29 HUD honesty
             model.recorder.process(frame: frame, thermalSerious: model.thermal == "SERIOUS" || model.thermal == "CRITICAL")
         }
         model.mapLocalizer.frame(frame)                  // P2b: keyframes to /v1/localize while finding / refining
@@ -759,6 +760,8 @@ final class ARSessionController: NSObject, ARSessionDelegate {
         model.cameraMark.tick()                          // 12.2 Mark camera: ring faces you, lock quality
         model.cameraCheck.tick()                         // 12.2 Camera check: pose batches + who sees me
         relocWatch()                                     // 12.29 stuck relocalization after a pause → clean session
+        let gate = model.recording ? model.recGate.status(now: t) : nil
+        if model.recGateStatus != gate { model.recGateStatus = gate }
         if model.meshAnchors != meshOverlay.count { model.meshAnchors = meshOverlay.count }
         evaluateCapturePolicy()
         memoryTick(t)                                    // 12.20 memory governor (1 Hz)
