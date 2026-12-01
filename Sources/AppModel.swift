@@ -992,6 +992,16 @@ final class AppModel: ObservableObject {
             self.controller.sim.recordingChanged(false)
             self.mapLocalizer.recordingStopped()            // 10.2: a lock found while recording places the bodies now
             guard let s = summary else { return }
+            // 12.29 (owner 11-30: a 54 s object recording kept 0 frames because ARKit sat in TRACKING LIMITED, uploaded
+            // 0.4 MB and the server failed it with "missing camera_matrix.csv"): nothing recorded = nothing uploaded
+            if s.frames == 0 {
+                self.log.event("record_empty", ["id": .string(s.clientSessionID), "object": .bool(isObjectScan),
+                                                "tracking": .string(self.tracking.code), "reason": .string(reason)])
+                try? FileManager.default.removeItem(at: s.directory)
+                self.flash("Nothing was recorded: tracking was limited the whole time. Wait until TRACKING LIMITED clears "
+                           + "(move slowly over things with detail), then record again", seconds: 6)
+                return
+            }
             var ev: [String: LogValue] = ["id": .string(s.clientSessionID), "frames": .int(s.frames),
                                           "mb": .double(Double(s.bytes) / 1_048_576), "dropped": .int(s.dropped)]
             for (k, v) in s.stats { ev[k] = v }

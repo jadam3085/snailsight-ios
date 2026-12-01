@@ -29,6 +29,13 @@ final class ARSessionController: NSObject, ARSessionDelegate {
     var meshAnchorCount: Int { meshOverlay.count }
     private var fpsMeter = FPSMeter(window: 1.0)
     private var lastHUD: TimeInterval = 0
+    /// 12.29 when ARKit entered limited(.relocalizing) (CACurrentMediaTime), nil = not relocalizing.
+    private var relocSince: TimeInterval?
+    /// 12.29 a relocalization after a pause / background that has not finished in this long is abandoned (owner 11-30 log:
+    /// back from Scans after an 8 s-old session, ARKit sat in relocalizing for 4 min: TRACKING LIMITED, the walk never
+    /// started, the object box could not fit and the object recording kept 0 frames). Saved-place loads keep their own
+    /// 8 / 20 s rule (PlaceAssist).
+    static let relocStuckS: TimeInterval = 8
     private var lastFPSLog: TimeInterval = 0
     private var lastMapping: ARFrame.WorldMappingStatus?
     private var started = false
@@ -423,6 +430,26 @@ final class ARSessionController: NSObject, ARSessionDelegate {
         model.log.event("ar_rerun", ["world_map": .bool(map != nil)])
     }
 
+    /// 12.29 ARKit stuck relocalizing (after Scans / Map 3D / background) → a clean session, as Reset AR does. Not while
+    /// recording (the capture's frame must not jump: the recorder already drops non-normal frames and Stop says why),
+    /// not while a saved place is being tried (it has its own timeout), not while AR is paused.
+    private func relocWatch() {
+        guard let since = relocSince else { return }
+        let secs = CACurrentMediaTime() - since
+        guard secs >= Self.relocStuckS, !model.recording, !model.place.relocalizing, !model.arSuspended else { return }
+        relocSince = nil
+        let boxWas = model.objectScan.box != nil
+        model.log.event("reloc_stuck_reset", ["seconds": .double((secs * 10).rounded() / 10),
+                                              "object_scan": .bool(model.objectScan.lidarActive), "box_cleared": .bool(boxWas)])
+        resetSession()
+        if model.objectScan.lidarActive {
+            objectBox.clear()                            // the box was in the old ARKit frame
+            model.flash("Tracking was stuck after the pause, so it restarted: sweep the object, then Place box again", seconds: 4)
+        } else {
+            model.flash("Tracking was stuck after the pause, so it restarted: move slowly", seconds: 3)
+        }
+    }
+
     /// 9.3 Photo-quality object scan: Object Capture runs its own AR session, so ours pauses while it is on screen.
     func suspendForObjectCapture() {
         arView.session.pause()
@@ -731,6 +758,7 @@ final class ARSessionController: NSObject, ARSessionDelegate {
         model.serverSim.tick()                           // 10.1 S2: shared sim connection + authority
         model.cameraMark.tick()                          // 12.2 Mark camera: ring faces you, lock quality
         model.cameraCheck.tick()                         // 12.2 Camera check: pose batches + who sees me
+        relocWatch()                                     // 12.29 stuck relocalization after a pause → clean session
         if model.meshAnchors != meshOverlay.count { model.meshAnchors = meshOverlay.count }
         evaluateCapturePolicy()
         memoryTick(t)                                    // 12.20 memory governor (1 Hz)
@@ -757,6 +785,8 @@ final class ARSessionController: NSObject, ARSessionDelegate {
 
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
         let s = Self.status(camera.trackingState)
+        if case .limited(.relocalizing) = camera.trackingState { if relocSince == nil { relocSince = CACurrentMediaTime() } }
+        else { relocSince = nil }
         model.tracking = s
         model.log.event("tracking", ["state": .string(s.code)])
         model.recorder.trackingChanged(s.code)
